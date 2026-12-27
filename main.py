@@ -1,69 +1,83 @@
-
 import os
 import asyncio
 import logging
 import random
+import time
 
-from aiogram import Bot, Dispatcher, F
-from aiogram.types import Message
 from dotenv import load_dotenv
+from aiogram import Bot, Dispatcher, F
+from aiogram.filters import Command
+from aiogram.enums import ChatAction, ChatType
+from aiogram.types import Message
 
 from ai import ask_ai
-from memory import (
-    init_db,
-    save_message,
-    get_history,
-    clear_history
-)
+from memory import init_db, save_message, get_history, clear_history
+
 
 load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
 if not BOT_TOKEN:
-    raise RuntimeError("Не задан BOT_TOKEN в Railway Variables")
-
-logging.basicConfig(level=logging.INFO)
-
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
+    raise RuntimeError("BOT_TOKEN не найден в переменных окружения!")
 
 GROUP_REPLY_CHANCE = 0.18
 CHAT_COOLDOWN = 25
 
-last_reply = {}
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher()
+
 bot_username = ""
+last_random_reply = {}
 
 
-def should_reply(message: Message, text: str) -> bool:
-    if message.chat.type == "private":
+def should_reply(message: Message) -> bool:
+    global bot_username
+
+    if not message.from_user:
+        return False
+
+    # В личных сообщениях отвечаем всегда
+    if message.chat.type == ChatType.PRIVATE:
         return True
 
-    lowered = text.lower()
+    text = (message.text or "").lower()
 
-    # Обращение к боту по @username.
-    if bot_username and bot_username in lowered:
+    # Ответ на сообщение самого бота
+    if (
+        message.reply_to_message
+        and message.reply_to_message.from_user
+        and message.reply_to_message.from_user.id == bot.id
+    ):
         return True
 
-    # Ответ на сообщение самого Флик31к.
-    if message.reply_to_message:
-        replied_user = message.reply_to_message.from_user
+    # Упоминание бота
+    if bot_username and bot_username in text:
+        return True
 
-        if replied_user and replied_user.id == bot.id:
-            return True
+    # Случайные ответы в группе
+    chat_id = message.chat.id
+    current_time = time.monotonic()
 
-    # Самостоятельное участие в разговоре.
-    now = asyncio.get_running_loop().time()
-    previous = last_reply.get(message.chat.id, 0)
+    last_time = last_random_reply.get(chat_id, 0)
 
-    if now - previous < CHAT_COOLDOWN:
+    if current_time - last_time < CHAT_COOLDOWN:
         return False
 
     if random.random() < GROUP_REPLY_CHANCE:
-        last_reply[message.chat.id] = now
+        last_random_reply[chat_id] = current_time
         return True
 
     return False
+
+
+@dp.message(Command("forget"))
+async def forget_command(message: Message):
+    await clear_history(message.chat.id)
+
+    await message.answer(
+        "История переписки этого чата очищена."
+    )
 
 
 @dp.message(F.text)
@@ -83,72 +97,84 @@ async def handle_message(message: Message):
     user_id = message.from_user.id
 
     username = (
-        message.from_user.username
-        or message.from_user.first_name
+        message.from_user.full_name
+        or message.from_user.username
         or "Участник"
     )
 
-    # Очистка истории.
-    if text == "/forget":
-        await clear_history(chat_id)
-        await message.answer("История этого чата очищена.")
-        return
-
-    # Сохраняем сообщение.
+    # Сохраняем сообщение пользователя
     await save_message(
         chat_id,
         user_id,
         username,
-        text
+        text,
+        role="user"
     )
 
-    if not should_reply(message, text):
+    # Проверяем, должен ли Флик31к отвечать
+    if not should_reply(message):
         return
 
     try:
+        # Получаем историю переписки
         history = await get_history(chat_id)
 
-        await bot.send_chat_action(
+        # Показываем статус набора текста
+        await message.bot.send_chat_action(
             chat_id=chat_id,
-            action="typing"
+            action=ChatAction.TYPING
         )
 
-    answer = await ask_ai(
-    history[:-1],
-    text,
-    username
-    )
+        # Получаем ответ ИИ
+        answer = await ask_ai(
+            history[:-1],
+            text,
+            username
         )
 
-        if answer:
+        if not answer:
+            answer = "Хм, не знаю, что ответить."
+
+        # Отправляем ответ
+        await message.answer(answer)
+
+        # Сохраняем ответ Флик31ка в историю
         await save_message(
-    chat_id,
-    bot.id,
-    "Флик31к",
-    answer,
-    role="assistant"
+            chat_id,
+            bot.id,
+            "Флик31к",
+            answer,
+            role="assistant"
         )
-            )
 
-    except Exception:
-        logging.exception("Ошибка обработки сообщения")
+    except Exception as error:
+        logging.exception("Ошибка обработки сообщения: %s", error)
 
         await message.answer(
-            "Что-то пошло не так. Попробуйте чуть позже."
+            "Что-то пошло не так. Попробую позже."
         )
 
 
 async def main():
     global bot_username
 
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(message)s"
+    )
+
     await init_db()
 
     me = await bot.get_me()
 
-    if me.username:
-        bot_username = f"@{me.username}".lower()
+    bot_username = (
+        f"@{me.username}".lower()
+        if me.username
+        else ""
+    )
 
-    print("ChelikAI / Флик31к запущен.")
+    logging.info("Флик31к запущен!")
+    logging.info("Имя бота: %s", bot_username)
 
     await dp.start_polling(bot)
 
