@@ -1,3 +1,4 @@
+
 import os
 import asyncio
 import logging
@@ -8,7 +9,12 @@ from aiogram.types import Message
 from dotenv import load_dotenv
 
 from ai import ask_ai
-from memory import init_db, save_message, get_history, clear_history
+from memory import (
+    init_db,
+    save_message,
+    get_history,
+    clear_history
+)
 
 load_dotenv()
 
@@ -22,13 +28,11 @@ logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# Вероятность самостоятельного ответа в группе.
 GROUP_REPLY_CHANCE = 0.18
-
-# Минимальная пауза между самостоятельными ответами в одном чате.
 CHAT_COOLDOWN = 25
 
 last_reply = {}
+bot_username = ""
 
 
 def should_reply(message: Message, text: str) -> bool:
@@ -37,17 +41,18 @@ def should_reply(message: Message, text: str) -> bool:
 
     lowered = text.lower()
 
-    # Реагируем на обращение к боту.
-    if bot_username and f"@{bot_username}" in lowered:
+    # Обращение к боту по @username.
+    if bot_username and bot_username in lowered:
         return True
 
-    # Реагируем на ответы на сообщения бота.
+    # Ответ на сообщение самого Флик31к.
     if message.reply_to_message:
-        if message.reply_to_message.from_user:
-            if message.reply_to_message.from_user.id == bot.id:
-                return True
+        replied_user = message.reply_to_message.from_user
 
-    # Иногда самостоятельно включаемся в разговор.
+        if replied_user and replied_user.id == bot.id:
+            return True
+
+    # Самостоятельное участие в разговоре.
     now = asyncio.get_running_loop().time()
     previous = last_reply.get(message.chat.id, 0)
 
@@ -59,9 +64,6 @@ def should_reply(message: Message, text: str) -> bool:
         return True
 
     return False
-
-
-bot_username = None
 
 
 @dp.message(F.text)
@@ -77,16 +79,16 @@ async def handle_message(message: Message):
     if not text:
         return
 
+    chat_id = message.chat.id
+    user_id = message.from_user.id
+
     username = (
         message.from_user.username
         or message.from_user.first_name
         or "Участник"
     )
 
-    chat_id = message.chat.id
-    user_id = message.from_user.id
-
-    # Команда очистки истории.
+    # Очистка истории.
     if text == "/forget":
         await clear_history(chat_id)
         await message.answer("История этого чата очищена.")
@@ -106,11 +108,15 @@ async def handle_message(message: Message):
     try:
         history = await get_history(chat_id)
 
-        async with bot.send_chat_action(
+        await bot.send_chat_action(
             chat_id=chat_id,
             action="typing"
-        ):
-            answer = await ask_ai(history[:-1], text)
+        )
+
+        answer = await ask_ai(
+            history[:-1],
+            text
+        )
 
         if answer:
             await message.answer(answer)
@@ -124,8 +130,9 @@ async def handle_message(message: Message):
 
     except Exception:
         logging.exception("Ошибка обработки сообщения")
+
         await message.answer(
-            "Что-то пошло не так. Попробуйте ещё раз."
+            "Что-то пошло не так. Попробуйте чуть позже."
         )
 
 
@@ -135,7 +142,9 @@ async def main():
     await init_db()
 
     me = await bot.get_me()
-    bot_username = f"@{me.username}".lower() if me.username else ""
+
+    if me.username:
+        bot_username = f"@{me.username}".lower()
 
     print("ChelikAI / Флик31к запущен.")
 
