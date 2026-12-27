@@ -121,13 +121,13 @@ async def handle_message(message: Message):
         )
 
         if answer:
-            await message.answer(answer)
-
-            await save_message(
-                chat_id,
-                bot.id,
-                "Флик31к",
-                answer
+        await save_message(
+    chat_id,
+    bot.id,
+    "Флик31к",
+    answer,
+    role="assistant"
+        )
             )
 
     except Exception:
