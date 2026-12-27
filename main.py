@@ -113,9 +113,11 @@ async def handle_message(message: Message):
             action="typing"
         )
 
-        answer = await ask_ai(
-            history[:-1],
-            text
+    answer = await ask_ai(
+    history[:-1],
+    text,
+    username
+    )
         )
 
         if answer:
