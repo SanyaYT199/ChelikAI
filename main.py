@@ -3,6 +3,7 @@ import os
 import asyncio
 import logging
 
+import uvicorn
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
@@ -10,6 +11,7 @@ from aiogram.enums import ChatAction, ChatType
 from aiogram.types import Message
 
 from ai import ask_ai
+from game_api import app as game_api_app
 from memory import init_db, save_message, get_history, clear_history
 
 load_dotenv()
@@ -64,10 +66,7 @@ async def forget_command(message: Message):
 
 @dp.message(F.text)
 async def handle_message(message: Message):
-    if not message.from_user:
-        return
-
-    if message.from_user.is_bot:
+    if not message.from_user or message.from_user.is_bot:
         return
 
     text = (message.text or "").strip()
@@ -85,11 +84,7 @@ async def handle_message(message: Message):
     )
 
     await save_message(
-        chat_id,
-        user_id,
-        username,
-        text,
-        role="user"
+        chat_id, user_id, username, text, role="user"
     )
 
     if not should_reply(message):
@@ -103,11 +98,7 @@ async def handle_message(message: Message):
             action=ChatAction.TYPING
         )
 
-        answer = await ask_ai(
-            history[:-1],
-            text,
-            username
-        )
+        answer = await ask_ai(history[:-1], text, username)
 
         if not answer:
             answer = "Чёт завис немного."
@@ -115,16 +106,12 @@ async def handle_message(message: Message):
         await message.answer(answer)
 
         await save_message(
-            chat_id,
-            bot.id,
-            "Гоша228к",
-            answer,
-            role="assistant"
+            chat_id, bot.id, "Гоша228к",
+            answer, role="assistant"
         )
 
     except Exception as error:
         logging.exception("Ошибка обработки сообщения: %s", error)
-
         await message.answer(
             "Блин, что-то пошло не так. Попробую ещё раз позже."
         )
@@ -141,18 +128,31 @@ async def main():
     await init_db()
 
     me = await bot.get_me()
-
     bot_id = me.id
-    bot_username = (
-        f"@{me.username}".lower()
-        if me.username
-        else ""
+    bot_username = f"@{me.username}".lower() if me.username else ""
+
+    port = int(os.getenv("PORT", "8000"))
+
+    server = uvicorn.Server(
+        uvicorn.Config(
+            game_api_app,
+            host="0.0.0.0",
+            port=port,
+            log_level="info"
+        )
     )
+
+    api_task = asyncio.create_task(server.serve())
 
     logging.info("Гоша228к запущен!")
     logging.info("Имя бота: %s", bot_username)
+    logging.info("Game API запущен на порту %s", port)
 
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        server.should_exit = True
+        await api_task
 
 
 if __name__ == "__main__":
