@@ -18,15 +18,13 @@ ALLOWED_ACTIONS = {
     "MOVE_BACKWARD",
     "MOVE_LEFT",
     "MOVE_RIGHT",
-    "STOP",
-    "CHAT",
-    "INTERACT",
-    "WAIT",
     "MOVE_FORWARD_LEFT",
-"MOVE_FORWARD_RIGHT",
-"MOVE_BACKWARD_LEFT",
-"MOVE_BACKWARD_RIGHT",
-"JUMP"
+    "MOVE_FORWARD_RIGHT",
+    "MOVE_BACKWARD_LEFT",
+    "MOVE_BACKWARD_RIGHT",
+    "JUMP",
+    "STOP",
+    "WAIT"
 }
 
 
@@ -39,10 +37,7 @@ class GameObservation(BaseModel):
 
 @app.get("/health")
 async def health():
-    return {
-        "status": "ok",
-        "service": "gosha-game-api"
-    }
+    return {"status": "ok", "service": "gosha-game-api"}
 
 
 @app.post("/game/observe")
@@ -53,51 +48,42 @@ async def observe_game(
     expected_key = os.getenv("GGC_API_KEY")
 
     if not expected_key:
-        raise HTTPException(
-            503,
-            "GGC_API_KEY is not configured"
-        )
+        raise HTTPException(503, "GGC_API_KEY is not configured")
 
     if x_api_key != expected_key:
-        raise HTTPException(
-            401,
-            "Invalid API key"
-        )
+        raise HTTPException(401, "Invalid API key")
 
     groq_key = os.getenv("GROQ_API_KEY")
 
     if not groq_key:
-        raise HTTPException(
-            503,
-            "AI provider is not configured"
-        )
+        raise HTTPException(503, "AI provider is not configured")
 
-    if not observation.gameLoaded:
-        return {
-            "action": "WAIT",
-            "reason": "Game is not loaded"
-        }
+    if not observation.gameLoaded or not observation.screenshotBase64:
+        return {"action": "WAIT", "reason": "Waiting for game screen"}
 
     system_prompt = """
-You are Gosha228k, an AI that helps control Android games.
+You are Gosha228k, an autonomous AI player controlling Chicken Gun on Android.
 
 You receive a screenshot and recognized screen text.
-Actually inspect the screenshot before deciding.
+You must inspect the screenshot and independently decide what to do.
+Do not wait for commands from the user.
 
-Understand the visible game situation:
-- Identify the game environment and interface.
-- Notice visible menus, buttons, player, obstacles and objectives.
-- Decide what simple action is appropriate next.
-- Do not invent objects or events that are not visible.
-- If the situation is unclear, choose WAIT.
-- Prefer short, cautious actions.
-- Do not repeat movement blindly.
+Your tasks:
+- Understand the current game situation.
+- Explore the environment.
+- Choose useful movement directions.
+- Change direction when facing obstacles or dead ends.
+- Jump when it is useful.
+- Look around when you need a better view.
+- Avoid repeating the same action forever.
+- Do not invent things that are not visible.
+- Do not choose CHAT or INTERACT.
 
-Return ONLY a JSON object with:
-{
-  "action": "ACTION_NAME",
-  "reason": "short explanation"
-}
+Do not choose WAIT just because the situation is unclear.
+Prefer a cautious useful action during gameplay.
+
+Return ONLY JSON:
+{"action":"ACTION_NAME","reason":"short explanation"}
 
 Allowed actions:
 LOOK_AROUND,
@@ -105,56 +91,43 @@ MOVE_FORWARD,
 MOVE_BACKWARD,
 MOVE_LEFT,
 MOVE_RIGHT,
+MOVE_FORWARD_LEFT,
+MOVE_FORWARD_RIGHT,
+MOVE_BACKWARD_LEFT,
+MOVE_BACKWARD_RIGHT,
+JUMP,
 STOP,
-CHAT,
-INTERACT,
 WAIT
 """
 
     user_text = {
         "recognizedText": observation.visibleText[:80],
-        "playerDetected": observation.playerDetected,
-        "gameLoaded": observation.gameLoaded
+        "gameLoaded": observation.gameLoaded,
+        "task": "Autonomously play Chicken Gun."
     }
 
     content = [
         {
             "type": "text",
-            "text": json.dumps(
-                user_text,
-                ensure_ascii=False
-            )
-        }
-    ]
-
-    if observation.screenshotBase64:
-        content.append({
+            "text": json.dumps(user_text, ensure_ascii=False)
+        },
+        {
             "type": "image_url",
             "image_url": {
-                "url": (
-                    "data:image/jpeg;base64,"
-                    + observation.screenshotBase64
-                )
+                "url": "data:image/jpeg;base64," + observation.screenshotBase64
             }
-        })
+        }
+    ]
 
     payload = {
         "model": AI_MODEL,
         "messages": [
-            {
-                "role": "system",
-                "content": system_prompt
-            },
-            {
-                "role": "user",
-                "content": content
-            }
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": content}
         ],
-        "temperature": 0.2,
+        "temperature": 0.4,
         "max_tokens": 180,
-        "response_format": {
-            "type": "json_object"
-        }
+        "response_format": {"type": "json_object"}
     }
 
     try:
@@ -169,41 +142,24 @@ WAIT
             )
 
         if response.status_code != 200:
-            logging.error(
-                "Groq error: %s",
-                response.text[:1000]
-            )
-            raise HTTPException(
-                502,
-                "AI provider request failed"
-            )
+            logging.error("Groq error: %s", response.text[:1000])
+            raise HTTPException(502, "AI provider request failed")
 
         data = response.json()
+        result = json.loads(data["choices"][0]["message"]["content"])
 
-        result = json.loads(
-            data["choices"][0]["message"]["content"]
-        )
-
-        action = str(
-            result.get("action", "WAIT")
-        ).upper()
+        action = str(result.get("action", "WAIT")).upper().strip()
 
         if action not in ALLOWED_ACTIONS:
             action = "WAIT"
 
         return {
             "action": action,
-            "reason": str(
-                result.get("reason", "")
-            )[:240]
+            "reason": str(result.get("reason", ""))[:240]
         }
 
     except HTTPException:
         raise
-
     except Exception:
         logging.exception("Game decision failed")
-        raise HTTPException(
-            502,
-            "Could not get a game decision"
-        )
+        raise HTTPException(502, "Could not get a game decision")
